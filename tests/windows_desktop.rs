@@ -29,6 +29,23 @@ unsafe extern "system" fn background_proc(
 }
 
 struct CursorRestore(POINT);
+struct HeldMouse;
+impl Drop for HeldMouse {
+    fn drop(&mut self) {
+        unsafe {
+            let input = INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dwFlags: MOUSEEVENTF_LEFTUP,
+                        ..std::mem::zeroed()
+                    },
+                },
+            };
+            SendInput(1, &input, size_of::<INPUT>() as i32);
+        }
+    }
+}
 impl Drop for CursorRestore {
     fn drop(&mut self) {
         unsafe {
@@ -57,17 +74,31 @@ fn click_background(point: POINT, background: HWND) {
 }
 
 fn send_click() {
+    send_mouse(&[MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP]);
+}
+
+fn send_mouse(flags: &[u32]) {
     unsafe {
-        let inputs = [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP].map(|flags| INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 {
-                mi: MOUSEINPUT {
-                    dwFlags: flags,
-                    ..std::mem::zeroed()
+        let inputs: Vec<_> = flags
+            .iter()
+            .map(|flags| INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dwFlags: *flags,
+                        ..std::mem::zeroed()
+                    },
                 },
-            },
-        });
-        assert_eq!(SendInput(2, inputs.as_ptr(), size_of::<INPUT>() as i32), 2);
+            })
+            .collect();
+        assert_eq!(
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                size_of::<INPUT>() as i32
+            ),
+            inputs.len() as u32
+        );
     }
 }
 impl Drop for TestWindow {
@@ -285,6 +316,85 @@ fn desktop_session_is_transparent_does_not_activate_and_obeys_tray_commands() {
             underneath.0,
             "transparent corner must pass through"
         );
+
+        let mut saved = POINT::default();
+        assert_ne!(GetCursorPos(&mut saved), 0);
+        {
+            let _restore = CursorRestore(saved);
+            assert_ne!(SetCursorPos(visible_point.x, visible_point.y), 0);
+            send_mouse(&[MOUSEEVENTF_LEFTDOWN]);
+            let held = HeldMouse;
+            wait_for("cat did not capture the drag", || {
+                let mut gui = GUITHREADINFO {
+                    cbSize: size_of::<GUITHREADINFO>() as u32,
+                    ..std::mem::zeroed()
+                };
+                GetGUIThreadInfo(
+                    GetWindowThreadProcessId(hwnd, std::ptr::null_mut()),
+                    &mut gui,
+                ) != 0
+                    && gui.hwndCapture == hwnd
+            });
+            assert_ne!(SetCursorPos(visible_point.x + 80, visible_point.y - 240), 0);
+            wait_for("cat did not follow the held point", || {
+                GetWindowRect(hwnd, &mut rect) != 0 && rect.left == x + 80 && rect.top == y - 240
+            });
+            assert_ne!(GetForegroundWindow(), hwnd, "drag activated the cat");
+            drop(held);
+            wait_for("cat did not land under the drop point", || {
+                GetWindowRect(hwnd, &mut rect) != 0
+                    && rect.left == x + 80
+                    && rect.top + feet == edge
+            });
+            let body = POINT {
+                x: rect.left + width / 2,
+                y: rect.top + height * 2 / 3,
+            };
+            assert_eq!(WindowFromPoint(body), hwnd);
+            assert_ne!(SetCursorPos(body.x, body.y), 0);
+            send_mouse(&[MOUSEEVENTF_LEFTDOWN]);
+            let held = HeldMouse;
+            wait_for("second grab did not capture", || {
+                let mut gui = GUITHREADINFO {
+                    cbSize: size_of::<GUITHREADINFO>() as u32,
+                    ..std::mem::zeroed()
+                };
+                GetGUIThreadInfo(
+                    GetWindowThreadProcessId(hwnd, std::ptr::null_mut()),
+                    &mut gui,
+                ) != 0
+                    && gui.hwndCapture == hwnd
+            });
+            assert_ne!(SetCursorPos(body.x, body.y - 180), 0);
+            wait_for("second drag did not move", || {
+                GetWindowRect(hwnd, &mut rect) != 0 && rect.top == y - 180
+            });
+            // Exercise the host cancellation path without releasing the physical button first.
+            SendMessageW(hwnd, WM_CANCELMODE, 0, 0);
+            wait_for("capture loss left the cat held", || {
+                GetWindowRect(hwnd, &mut rect) != 0 && rect.top + feet == edge
+            });
+            drop(held);
+            let body = POINT {
+                x: rect.left + width / 2,
+                y: rect.top + height * 2 / 3,
+            };
+            assert_ne!(SetCursorPos(body.x, body.y), 0);
+            send_mouse(&[MOUSEEVENTF_LEFTDOWN]);
+            let held = HeldMouse;
+            wait_for("cat was not regrabbable after capture loss", || {
+                let mut gui = GUITHREADINFO {
+                    cbSize: size_of::<GUITHREADINFO>() as u32,
+                    ..std::mem::zeroed()
+                };
+                GetGUIThreadInfo(
+                    GetWindowThreadProcessId(hwnd, std::ptr::null_mut()),
+                    &mut gui,
+                ) != 0
+                    && gui.hwndCapture == hwnd
+            });
+            drop(held);
+        }
 
         click_background(POINT { x, y }, underneath.0);
         choose_tray_menu_item(hwnd, 0);

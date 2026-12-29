@@ -4,6 +4,25 @@ pub struct Sprite {
     pub pixels: Vec<u32>,
 }
 
+pub fn landing() -> Sprite {
+    let mut sprite = cat();
+    let width = sprite.width as usize;
+    let feet = sprite
+        .pixels
+        .chunks(width)
+        .rposition(|row| row.iter().any(|p| p >> 24 != 0))
+        .unwrap()
+        + 1;
+    let source = sprite.pixels.clone();
+    sprite.pixels.fill(0);
+    for y in 0..feet {
+        let to = feet - 1 - (feet - 1 - y) * 4 / 5;
+        sprite.pixels[to * width..(to + 1) * width]
+            .copy_from_slice(&source[y * width..(y + 1) * width]);
+    }
+    sprite
+}
+
 pub fn cat() -> Sprite {
     // Original placeholder artwork; replace when the visual direction is chosen.
     let rows = [

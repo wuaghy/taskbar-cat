@@ -2,6 +2,7 @@ use std::{
     io,
     mem::size_of,
     ptr::{null, null_mut},
+    time::Instant,
 };
 
 use crate::{Command, Session, Taskbar, View};
@@ -10,13 +11,14 @@ use windows_sys::{
         Foundation::*,
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
-        UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*},
+        UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },
     w,
 };
 
 const TRAY_EVENT: u32 = WM_APP + 1;
 const APP_COMMAND: u32 = WM_APP + 2;
+const CAPTURE_LOST: u32 = WM_APP + 3;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 const HIDE: usize = 1001;
 const SHOW: usize = 1002;
@@ -105,6 +107,7 @@ impl Drop for Tray {
 struct Surface {
     dc: HDC,
     bitmap: HBITMAP,
+    bits: *mut u32,
 }
 
 impl Surface {
@@ -138,7 +141,11 @@ impl Surface {
                 bits.cast::<u32>(),
                 view.pixels.len(),
             );
-            Ok(Self { dc, bitmap })
+            Ok(Self {
+                dc,
+                bitmap,
+                bits: bits.cast(),
+            })
         }
     }
 
@@ -172,6 +179,8 @@ impl Surface {
 
     fn paint(&self, hwnd: HWND, view: &View<'_>) -> io::Result<()> {
         unsafe {
+            GdiFlush();
+            std::ptr::copy_nonoverlapping(view.pixels.as_ptr(), self.bits, view.pixels.len());
             let previous = SelectObject(self.dc, self.bitmap);
             if previous.is_null() || previous as isize == -1 {
                 return Err(api_error("SelectObject"));
@@ -326,6 +335,10 @@ unsafe extern "system" fn window_proc(
     unsafe {
         match message {
             WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
+            WM_CAPTURECHANGED | WM_CANCELMODE => {
+                PostMessageW(hwnd, CAPTURE_LOST, 0, 0);
+                0
+            }
             TRAY_EVENT
                 if matches!(
                     lparam as u32 & 0xffff,
@@ -414,16 +427,64 @@ pub fn run_session(mut session: Session) -> io::Result<()> {
         ShowWindow(window.0, SW_SHOWNOACTIVATE);
 
         let mut message = MSG::default();
+        let mut last_tick = Instant::now();
         while session.is_running() {
             match GetMessageW(&mut message, null_mut(), 0, 0) {
                 -1 => return Err(api_error("GetMessageW")),
                 0 => break,
                 _ => {}
             }
-            if message.message == APP_COMMAND {
+            if message.hwnd == window.0
+                && matches!(
+                    message.message,
+                    WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP | CAPTURE_LOST | WM_TIMER
+                )
+            {
+                match message.message {
+                    WM_LBUTTONDOWN | WM_MOUSEMOVE => {
+                        let point = message.pt;
+                        if message.message == WM_LBUTTONDOWN {
+                            if session.grab(point.x, point.y) {
+                                SetCapture(window.0);
+                            }
+                        } else {
+                            session.drag_to(point.x, point.y);
+                        }
+                    }
+                    WM_LBUTTONUP | CAPTURE_LOST => {
+                        if message.message == WM_LBUTTONUP {
+                            session.drag_to(message.pt.x, message.pt.y);
+                        }
+                        session.release();
+                        if GetCapture() == window.0 {
+                            ReleaseCapture();
+                        }
+                        last_tick = Instant::now();
+                        if session.is_animating() && SetTimer(window.0, 1, 16, None) == 0 {
+                            return Err(api_error("SetTimer"));
+                        }
+                    }
+                    WM_TIMER => {
+                        let now = Instant::now();
+                        session.tick(now.duration_since(last_tick).as_secs_f64());
+                        last_tick = now;
+                        if !session.is_animating() {
+                            KillTimer(window.0, 1);
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                if let Some(view) = session.view() {
+                    surface.paint(window.0, &view)?;
+                }
+            } else if message.message == APP_COMMAND {
                 match message.wParam {
                     HIDE => {
                         session.apply(Command::Hide);
+                        KillTimer(window.0, 1);
+                        if GetCapture() == window.0 {
+                            ReleaseCapture();
+                        }
                         ShowWindow(window.0, SW_HIDE);
                     }
                     SHOW => {
