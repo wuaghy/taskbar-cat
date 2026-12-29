@@ -14,7 +14,7 @@ Bản phát triển có hiển thị, nhấc/thả và hoạt động tự chủ
 - Menu **Khởi động cùng Windows** bật/tắt tự chạy cho chính bản `.exe` hiện tại; mở nhiều lần trong cùng phiên chỉ giữ một bản. Mã đã có, nghiệm thu đăng nhập thật còn thiếu.
 - Chưa có MSI hoặc bản GitHub Release.
 
-Hiện chỉ hỗ trợ **Windows 11 x64, thanh tác vụ phía dưới màn hình chính, không tự ẩn**. Bố cục khác được báo lỗi thay vì đặt bé sai chỗ. Mèo chưa tự điều chỉnh khi đổi DPI, độ phân giải hoặc khởi động lại Explorer.
+Hiện chỉ hỗ trợ hiển thị mèo với **Windows 11 x64, thanh tác vụ phía dưới màn hình chính, không tự ẩn**. Khi taskbar chưa sẵn sàng hoặc bố cục không hỗ trợ, mèo tạm ẩn; host giữ biểu tượng khay với lý do trong tooltip và tự thử lại. Mã xử lý đổi hiển thị/khôi phục Explorer đã có, nhưng nghiệm thu DPI và restart Explorer thật còn thiếu.
 
 ## Chạy từ mã nguồn
 
@@ -26,6 +26,9 @@ cargo run
 
 Nếu taskbar hiện không nằm dưới, xem thử trên một mép mô phỏng (không thay
 taskbar) bằng `cargo run --release --example desktop_demo`.
+
+Demo không có chức năng đăng ký startup. Chỉ bật startup từ bản ứng dụng chính
+tại đường dẫn bạn sẽ giữ lại; đừng dùng binary build tạm làm đường dẫn cài đặt.
 
 Tạo bản tối ưu và chạy trực tiếp:
 

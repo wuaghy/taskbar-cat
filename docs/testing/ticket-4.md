@@ -30,6 +30,11 @@ test. Không ghi Run thật, không thay cấu hình Frame Rust và không đăn
 - [ ] Tắt rồi đăng xuất/đăng nhập thật: không có bé; mở thủ công vẫn được.
 - [ ] Mở đồng thời nhiều bản ứng dụng phát hành, kiểm tra đúng một mèo/biểu tượng.
 
+Bổ sung khi làm #6: kiểm thử production đã mở hai tiến trình `.exe` nguồn thật.
+Bản hai thoát thành công, bản đầu giữ host/khay và lệnh Thoát kết thúc tiến
+trình. Taskbar thật trên máy không phải phía dưới, nên đây chưa phải quan sát
+một mèo hiển thị sau đăng nhập hoặc thử trên gói phát hành.
+
 Cần phiên Windows có taskbar phía dưới được phép đăng xuất, hoặc máy ảo
 Windows tương đương. Không thay taskbar, bật startup thật hay đóng phiên làm
 việc của người dùng chỉ để tạo bằng chứng. #7 phụ thuộc #4 nên chưa bắt đầu.

@@ -8,7 +8,7 @@ mod startup;
 #[cfg(windows)]
 pub mod windows;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Taskbar {
     pub left: i32,
     pub top: i32,
@@ -41,6 +41,7 @@ pub struct Session {
     autonomous: bool,
     sprite: sprite::Sprite,
     visible: bool,
+    available: bool,
     running: bool,
 }
 
@@ -101,18 +102,23 @@ impl Session {
             autonomous: true,
             sprite,
             visible: true,
+            available: true,
             running: true,
         })
     }
 
     pub fn view(&self) -> Option<View<'_>> {
-        (self.visible && self.running).then_some(View {
+        (self.visible && self.running && self.available).then(|| self.frame())
+    }
+
+    pub(crate) fn frame(&self) -> View<'_> {
+        View {
             x: self.x.round() as i32,
             y: self.y.round() as i32,
             width: self.sprite.width,
             height: self.sprite.height,
             pixels: &self.sprite.pixels,
-        })
+        }
     }
 
     /// Use only explicitly supplied activity choices, independent of desktop scheduling delays.
@@ -197,6 +203,7 @@ impl Session {
             || seconds < 0.0
             || !self.visible
             || !self.running
+            || !self.available
             || self.grip.is_some()
         {
             return;
@@ -269,7 +276,7 @@ impl Session {
     }
 
     pub fn is_animating(&self) -> bool {
-        self.visible && self.running
+        self.visible && self.running && self.available
     }
 
     fn begin_rest(&mut self) {
@@ -286,6 +293,7 @@ impl Session {
             || self.landing > 0.0
             || !self.visible
             || !self.running
+            || !self.available
         {
             return;
         }
@@ -300,5 +308,50 @@ impl Session {
             self.falling = true;
             self.velocity = -600.0;
         }
+    }
+
+    /// None suspends the scene without losing the user's Hide/Show choice.
+    pub fn set_taskbar(&mut self, taskbar: Option<Taskbar>) -> Result<(), &'static str> {
+        let Some(taskbar) = taskbar else {
+            self.available = false;
+            self.grip = None;
+            self.falling = false;
+            return Ok(());
+        };
+        let width = i64::from(taskbar.right) - i64::from(taskbar.left);
+        let Some(ground) = taskbar.top.checked_sub(self.feet) else {
+            self.available = false;
+            self.grip = None;
+            self.falling = false;
+            return Err("The taskbar position is out of range.");
+        };
+        if width < i64::from(self.sprite.width) {
+            self.available = false;
+            self.grip = None;
+            self.falling = false;
+            return Err("The taskbar is too narrow to place the cat.");
+        }
+        if self.available && self.taskbar == taskbar {
+            return Ok(());
+        }
+        let restored = !self.available;
+        self.taskbar = taskbar;
+        self.available = true;
+        self.x = self.x.clamp(
+            f64::from(taskbar.left),
+            f64::from(taskbar.right - self.sprite.width),
+        );
+        if restored || (!self.falling && self.grip.is_none()) {
+            self.y = f64::from(ground);
+            self.falling = false;
+            self.velocity = 0.0;
+            self.begin_rest();
+        } else {
+            self.y = self
+                .y
+                .clamp(0.0_f64.min(f64::from(ground)), f64::from(ground));
+            self.tick(0.0);
+        }
+        Ok(())
     }
 }

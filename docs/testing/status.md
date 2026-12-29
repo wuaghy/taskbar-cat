@@ -2,17 +2,19 @@
 
 Không coi build thành công là đã nghiệm thu cài đặt, đăng nhập hoặc phát hành.
 
-## Lần kiểm tra 2026-12-29 (sau triển khai #5)
+## Lần kiểm tra 2026-12-29 (sau triển khai #6)
 
 | Lệnh | Kết quả quan sát |
 | --- | --- |
-| `cargo test --all-targets --locked` | 17 đạt, 1 desktop opt-in bỏ qua mặc định; gồm kiểm tra mutex qua tiến trình con |
-| `cargo test --test windows_desktop -- --ignored --test-threads=1 --nocapture` | 1 đạt; input chuột, capture/hủy capture, ẩn/hiện/thoát trên desktop thật với mép mô phỏng |
-| `cargo clippy --all-targets -- -D warnings` | Đạt |
+| `cargo test --release --all-targets --locked` | 19 đạt, 2 desktop opt-in bỏ qua mặc định; gồm kiểm tra mutex qua tiến trình con và thay đổi hình học vùng chơi |
+| `cargo test --release --locked --test windows_desktop -- --ignored --test-threads=1 --nocapture` | 2 đạt; input chuột, capture/hủy capture, menu và tạo lại icon thật với thông báo mô phỏng; mở hai tiến trình production |
+| `cargo clippy --locked --all-targets -- -D warnings` | Đạt |
+| `cargo fmt --check` | Đạt |
 
-Các lần build release và test release trước sửa cuối về mirror/fixture cũng đã
-đạt; không dùng chúng thay cho kiểm tra source cuối. Chi tiết riêng nằm trong
-`ticket-2.md`, `ticket-3.md`, `ticket-4.md`, `ticket-5.md`.
+Các lệnh trên đã chạy lại trên source cuối của #6. Bài production xác nhận
+bản mở thứ hai thoát, bản đầu còn sống; taskbar phía dưới không được phát hiện.
+Không thay startup thật, DPI hoặc restart Explorer trong lần kiểm tra này.
+Chi tiết riêng nằm trong `ticket-2.md` đến `ticket-6.md`.
 
 ## Cần người dùng hoặc môi trường thử riêng
 

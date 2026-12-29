@@ -20,6 +20,8 @@ use windows_sys::{
 const TRAY_EVENT: u32 = WM_APP + 1;
 const APP_COMMAND: u32 = WM_APP + 2;
 const CAPTURE_LOST: u32 = WM_APP + 3;
+const ENV_CHANGED: u32 = WM_APP + 4;
+const SHELL_RESTARTED: u32 = WM_APP + 5;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 const HIDE: usize = 1001;
 const SHOW: usize = 1002;
@@ -96,6 +98,22 @@ impl Tray {
             }
             Ok(tray)
         }
+    }
+
+    fn set_tip(&mut self, tip: &str) -> io::Result<()> {
+        self.0.szTip.fill(0);
+        for (slot, character) in self.0.szTip.iter_mut().take(127).zip(tip.encode_utf16()) {
+            *slot = character;
+        }
+        self.0.uFlags = NIF_TIP | NIF_SHOWTIP;
+        unsafe {
+            if Shell_NotifyIconW(NIM_MODIFY, &self.0) == 0 {
+                return Err(io::Error::other(
+                    "The notification area is not ready; retrying.",
+                ));
+            }
+        }
+        Ok(())
     }
 }
 impl Drop for Tray {
@@ -228,17 +246,8 @@ impl Drop for Surface {
     }
 }
 
-fn taskbar() -> io::Result<Taskbar> {
+fn primary_monitor() -> io::Result<MONITORINFO> {
     unsafe {
-        let mut data = APPBARDATA {
-            cbSize: size_of::<APPBARDATA>() as u32,
-            ..std::mem::zeroed()
-        };
-        if SHAppBarMessage(ABM_GETTASKBARPOS, &mut data) == 0 {
-            return Err(io::Error::other(
-                "The Windows taskbar is not available. Start Taskbar Cat after Explorer is ready.",
-            ));
-        }
         let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -247,7 +256,21 @@ fn taskbar() -> io::Result<Taskbar> {
         if GetMonitorInfoW(monitor, &mut info) == 0 {
             return Err(api_error("GetMonitorInfoW"));
         }
-        // shortcut: only the primary bottom taskbar; other layouts belong to later tickets.
+        Ok(info)
+    }
+}
+
+fn taskbar() -> io::Result<Taskbar> {
+    unsafe {
+        let mut data = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            ..std::mem::zeroed()
+        };
+        if SHAppBarMessage(ABM_GETTASKBARPOS, &mut data) == 0 {
+            return Err(io::Error::other("Waiting for the Windows taskbar."));
+        }
+        let info = primary_monitor()?;
+        // shortcut: only the primary bottom taskbar, extend only if the supported scope changes.
         // ABM_GETTASKBARPOS guarantees rc, not uEdge.
         if data.rc.left != info.rcMonitor.left
             || data.rc.right != info.rcMonitor.right
@@ -357,8 +380,16 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     unsafe {
+        if message >= 0xc000 && message == RegisterWindowMessageW(w!("TaskbarCreated")) {
+            PostMessageW(hwnd, SHELL_RESTARTED, 0, 0);
+            return 0;
+        }
         match message {
             WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
+            WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => {
+                PostMessageW(hwnd, ENV_CHANGED, 0, 0);
+                0
+            }
             WM_CAPTURECHANGED | WM_CANCELMODE => {
                 PostMessageW(hwnd, CAPTURE_LOST, 0, 0);
                 0
@@ -400,7 +431,17 @@ pub fn run() -> io::Result<()> {
         if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) == 0 {
             return Err(api_error("SetProcessDpiAwarenessContext"));
         }
-        let session = Session::new(taskbar()?).map_err(io::Error::other)?;
+        let layout = taskbar();
+        let bounds = primary_monitor()?.rcMonitor;
+        let mut session = Session::new(layout.as_ref().copied().unwrap_or(Taskbar {
+            left: bounds.left,
+            right: bounds.right,
+            top: bounds.bottom,
+        }))
+        .map_err(io::Error::other)?;
+        if layout.is_err() {
+            session.set_taskbar(None).map_err(io::Error::other)?;
+        }
         run_host(session, true)
     }
 }
@@ -412,12 +453,13 @@ pub fn run_session(session: Session) -> io::Result<()> {
 
 fn run_host(mut session: Session, production: bool) -> io::Result<()> {
     unsafe {
-        let view = session.view().ok_or_else(|| {
-            io::Error::new(
+        if !session.running || !session.visible || (!production && !session.available) {
+            return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Start the desktop host with a visible, running session.",
-            )
-        })?;
+            ));
+        }
+        let view = session.frame();
         let surface = Surface::new(&view)?;
         let icon = surface.icon(&view)?;
         let instance = GetModuleHandleW(null());
@@ -436,6 +478,9 @@ fn run_host(mut session: Session, production: bool) -> io::Result<()> {
             return Err(api_error("RegisterClassW"));
         }
         let _class = WindowClass(instance);
+        if RegisterWindowMessageW(w!("TaskbarCreated")) == 0 {
+            return Err(api_error("RegisterWindowMessageW"));
+        }
         let window = Window(CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
             class.lpszClassName,
@@ -454,15 +499,27 @@ fn run_host(mut session: Session, production: bool) -> io::Result<()> {
             return Err(api_error("CreateWindowExW"));
         }
         SetWindowLongPtrW(window.0, GWLP_USERDATA, production as isize);
-        let _tray = Tray::new(window.0, icon.0)?;
+        let mut tray = match Tray::new(window.0, icon.0) {
+            Ok(tray) => Some(tray),
+            Err(error) => {
+                eprintln!("Taskbar Cat: {error}; retrying.");
+                None
+            }
+        };
         surface.paint(window.0, &view)?;
-        ShowWindow(window.0, SW_SHOWNOACTIVATE);
+        if session.view().is_some() {
+            ShowWindow(window.0, SW_SHOWNOACTIVATE);
+        }
 
         let mut message = MSG::default();
         let mut last_tick = Instant::now();
-        if SetTimer(window.0, 1, 16, None) == 0 {
+        if session.is_animating() && SetTimer(window.0, 1, 16, None) == 0 {
             return Err(api_error("SetTimer"));
         }
+        if SetTimer(window.0, 2, 1000, None) == 0 {
+            return Err(api_error("SetTimer(environment)"));
+        }
+        PostMessageW(window.0, ENV_CHANGED, 0, 0);
         while session.is_running() {
             match GetMessageW(&mut message, null_mut(), 0, 0) {
                 -1 => return Err(api_error("GetMessageW")),
@@ -470,6 +527,54 @@ fn run_host(mut session: Session, production: bool) -> io::Result<()> {
                 _ => {}
             }
             if message.hwnd == window.0
+                && (matches!(message.message, ENV_CHANGED | SHELL_RESTARTED)
+                    || (message.message == WM_TIMER && message.wParam == 2))
+            {
+                let was_visible = session.view().is_some();
+                let mut tip = String::from("Taskbar Cat");
+                if production {
+                    match taskbar() {
+                        Ok(layout) => session
+                            .set_taskbar(Some(layout))
+                            .map_err(io::Error::other)?,
+                        Err(error) => {
+                            session.set_taskbar(None).map_err(io::Error::other)?;
+                            tip = format!("Taskbar Cat — {error}");
+                        }
+                    }
+                }
+                if message.message == SHELL_RESTARTED {
+                    tray = None;
+                }
+                if tray.is_none() {
+                    match Tray::new(window.0, icon.0) {
+                        Ok(restored) => tray = Some(restored),
+                        Err(error) => eprintln!("Taskbar Cat: {error}; retrying."),
+                    }
+                }
+                if let Some(icon) = &mut tray
+                    && let Err(error) = icon.set_tip(&tip)
+                {
+                    eprintln!("Taskbar Cat: {error}");
+                    tray = None;
+                }
+                if let Some(view) = session.view() {
+                    surface.paint(window.0, &view)?;
+                    if !was_visible {
+                        ShowWindow(window.0, SW_SHOWNOACTIVATE);
+                        last_tick = Instant::now();
+                        if SetTimer(window.0, 1, 16, None) == 0 {
+                            return Err(api_error("SetTimer"));
+                        }
+                    }
+                } else {
+                    ShowWindow(window.0, SW_HIDE);
+                    KillTimer(window.0, 1);
+                    if GetCapture() == window.0 {
+                        ReleaseCapture();
+                    }
+                }
+            } else if message.hwnd == window.0
                 && matches!(
                     message.message,
                     WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP | CAPTURE_LOST | WM_TIMER
@@ -527,9 +632,11 @@ fn run_host(mut session: Session, production: bool) -> io::Result<()> {
                         if let Some(view) = session.view() {
                             surface.paint(window.0, &view)?;
                         }
-                        ShowWindow(window.0, SW_SHOWNOACTIVATE);
+                        if session.view().is_some() {
+                            ShowWindow(window.0, SW_SHOWNOACTIVATE);
+                        }
                         last_tick = Instant::now();
-                        if SetTimer(window.0, 1, 16, None) == 0 {
+                        if session.is_animating() && SetTimer(window.0, 1, 16, None) == 0 {
                             return Err(api_error("SetTimer"));
                         }
                     }

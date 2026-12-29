@@ -10,7 +10,7 @@ use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
     System::LibraryLoader::GetModuleHandleW,
-    UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
 
 struct TestWindow(HWND);
@@ -113,6 +113,16 @@ struct RunningCat {
     hwnd: HWND,
     thread: Option<thread::JoinHandle<std::io::Result<()>>>,
 }
+
+struct ChildProcess(std::process::Child);
+impl Drop for ChildProcess {
+    fn drop(&mut self) {
+        if self.0.try_wait().ok().flatten().is_none() {
+            let _ = self.0.kill();
+        }
+        let _ = self.0.wait();
+    }
+}
 impl Drop for RunningCat {
     fn drop(&mut self) {
         unsafe {
@@ -206,6 +216,78 @@ fn a_hidden_session_is_rejected_without_starting_a_desktop_host() {
     .unwrap();
     session.apply(taskbar_cat::Command::Hide);
     assert!(taskbar_cat::windows::run_session(session).is_err());
+}
+
+#[test]
+#[ignore = "launches the real application and tray; run alone in an interactive Windows session"]
+fn production_process_waits_for_supported_layout_and_rejects_a_second_launch() {
+    unsafe {
+        assert!(
+            FindWindowW(windows_sys::w!("TaskbarCat.Window"), std::ptr::null()).is_null(),
+            "close development cats before testing"
+        );
+        let executable = env!("CARGO_BIN_EXE_taskbar-cat");
+        let mut first = ChildProcess(std::process::Command::new(executable).spawn().unwrap());
+        let mut hwnd = std::ptr::null_mut();
+        let mut icon_rect = RECT::default();
+        wait_for("production host or tray did not appear", || {
+            assert!(
+                first.0.try_wait().unwrap().is_none(),
+                "production host exited unexpectedly"
+            );
+            hwnd = FindWindowW(windows_sys::w!("TaskbarCat.Window"), std::ptr::null());
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            let identity = NOTIFYICONIDENTIFIER {
+                cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+                hWnd: hwnd,
+                uID: 1,
+                ..std::mem::zeroed()
+            };
+            pid == first.0.id() && Shell_NotifyIconGetRect(&identity, &mut icon_rect) == 0
+        });
+        let mut second = ChildProcess(std::process::Command::new(executable).spawn().unwrap());
+        wait_for("second launch did not exit", || {
+            second.0.try_wait().unwrap().is_some()
+        });
+        assert!(second.0.wait().unwrap().success());
+        assert!(first.0.try_wait().unwrap().is_none());
+        let mut bar = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            ..std::mem::zeroed()
+        };
+        let found = SHAppBarMessage(ABM_GETTASKBARPOS, &mut bar) != 0;
+        let mut monitor = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..std::mem::zeroed()
+        };
+        assert_ne!(
+            GetMonitorInfoW(
+                MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY),
+                &mut monitor
+            ),
+            0
+        );
+        let bottom = found
+            && bar.rc.left == monitor.rcMonitor.left
+            && bar.rc.right == monitor.rcMonitor.right
+            && bar.rc.bottom == monitor.rcMonitor.bottom
+            && bar.rc.top < bar.rc.bottom;
+        if !bottom {
+            wait_for(
+                "unsupported layout should suspend only the cat, not exit the host",
+                || IsWindowVisible(hwnd) == 0,
+            );
+        }
+        println!(
+            "Production singleton: second launch exited; real bottom taskbar detected: {bottom}. No startup setting changed."
+        );
+        SendMessageW(hwnd, WM_CLOSE, 0, 0);
+        wait_for("production Quit did not end the process", || {
+            first.0.try_wait().unwrap().is_some()
+        });
+        assert!(first.0.wait().unwrap().success());
+    }
 }
 
 #[test]
@@ -404,6 +486,38 @@ fn desktop_session_is_transparent_does_not_activate_and_obeys_tray_commands() {
         click_background(POINT { x, y }, underneath.0);
         choose_tray_menu_item(hwnd, 0);
         wait_for("Hide did not hide the cat", || IsWindowVisible(hwnd) == 0);
+        let data = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            ..std::mem::zeroed()
+        };
+        assert_ne!(Shell_NotifyIconW(NIM_DELETE, &data), 0);
+        let identity = NOTIFYICONIDENTIFIER {
+            cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            ..std::mem::zeroed()
+        };
+        let mut icon_rect = RECT::default();
+        assert_ne!(
+            Shell_NotifyIconGetRect(&identity, &mut icon_rect),
+            0,
+            "test removed only its own icon"
+        );
+        let taskbar_created = RegisterWindowMessageW(windows_sys::w!("TaskbarCreated"));
+        assert_ne!(taskbar_created, 0);
+        SendMessageW(hwnd, taskbar_created, 0, 0);
+        wait_for("shell notification did not restore the icon", || {
+            Shell_NotifyIconGetRect(&identity, &mut icon_rect) == 0
+        });
+        SendMessageW(hwnd, WM_DISPLAYCHANGE, 0, 0);
+        SendMessageW(hwnd, WM_DPICHANGED, 120 | (120 << 16), 0);
+        assert_eq!(
+            IsWindowVisible(hwnd),
+            0,
+            "shell recovery must preserve Hide"
+        );
         assert_eq!(
             WindowFromPoint(visible_point),
             underneath.0,
