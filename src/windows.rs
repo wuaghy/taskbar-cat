@@ -5,6 +5,7 @@ use std::{
     time::Instant,
 };
 
+use crate::startup::{Instance, Startup};
 use crate::{Command, Session, Taskbar, View};
 use windows_sys::{
     Win32::{
@@ -23,6 +24,7 @@ const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 const HIDE: usize = 1001;
 const SHOW: usize = 1002;
 const QUIT: usize = 1003;
+const STARTUP: usize = 1004;
 
 fn api_error(operation: &str) -> io::Error {
     io::Error::other(format!("{operation}: {}", io::Error::last_os_error()))
@@ -280,12 +282,26 @@ fn show_menu(hwnd: HWND) -> io::Result<()> {
         if menu.0.is_null() {
             return Err(api_error("CreatePopupMenu"));
         }
+        let startup = Startup::current().and_then(|startup| startup.enabled());
+        if let Err(error) = &startup {
+            show_error(error);
+        }
         for (id, title) in [
             (HIDE, w!("Ẩn mèo")),
             (SHOW, w!("Hiện mèo")),
+            (STARTUP, w!("Khởi động cùng Windows")),
             (QUIT, w!("Thoát")),
         ] {
-            if AppendMenuW(menu.0, MF_STRING, id, title) == 0 {
+            let checked = if id == STARTUP {
+                match startup {
+                    Ok(true) => MF_CHECKED,
+                    Ok(false) => 0,
+                    Err(_) => MF_GRAYED,
+                }
+            } else {
+                0
+            };
+            if AppendMenuW(menu.0, MF_STRING | checked, id, title) == 0 {
                 return Err(api_error("AppendMenuW"));
             }
         }
@@ -370,6 +386,9 @@ unsafe extern "system" fn window_proc(
 
 pub fn run() -> io::Result<()> {
     unsafe {
+        let Some(_instance) = Instance::acquire()? else {
+            return Ok(());
+        };
         if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) == 0 {
             return Err(api_error("SetProcessDpiAwarenessContext"));
         }
@@ -495,6 +514,15 @@ pub fn run_session(mut session: Session) -> io::Result<()> {
                         ShowWindow(window.0, SW_SHOWNOACTIVATE);
                     }
                     QUIT => session.apply(Command::Quit),
+                    STARTUP => {
+                        let result = (|| {
+                            let startup = Startup::current()?;
+                            startup.set_enabled(!startup.enabled()?)
+                        })();
+                        if let Err(error) = result {
+                            show_error(&error);
+                        }
+                    }
                     _ => {}
                 }
             } else {

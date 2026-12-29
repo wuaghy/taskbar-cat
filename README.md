@@ -10,7 +10,8 @@ Bản phát triển tới [ticket #3](https://github.com/wuaghy/taskbar-cat/issu
 - Giữ chuột trái trên thân bé để nhấc, kéo lên và buông: bé rơi nhanh dần, chùng chân rồi nghỉ trên mép.
 - Bấm xuyên vùng trong suốt quanh bé; không có nút riêng trên taskbar hoặc Alt+Tab.
 - Bấm biểu tượng mèo trong khay hệ thống, hoặc nhấn chuột phải vào biểu tượng, để mở **Ẩn mèo**, **Hiện mèo**, **Thoát**. Nếu chưa thấy biểu tượng, mở vùng biểu tượng ẩn của Windows.
-- Chưa có tự đi/chạy/nhảy, tự chạy lúc đăng nhập, MSI hoặc bản GitHub Release.
+- Menu **Khởi động cùng Windows** bật/tắt tự chạy cho chính bản `.exe` hiện tại; mở nhiều lần trong cùng phiên chỉ giữ một bản. Mã đã có, nghiệm thu đăng nhập thật còn thiếu.
+- Chưa có tự đi/chạy/nhảy, MSI hoặc bản GitHub Release.
 
 Hiện chỉ hỗ trợ **Windows 11 x64, thanh tác vụ phía dưới màn hình chính, không tự ẩn**. Bố cục khác được báo lỗi thay vì đặt bé sai chỗ. Mèo chưa tự điều chỉnh khi đổi DPI, độ phân giải hoặc khởi động lại Explorer.
 
@@ -29,7 +30,7 @@ cargo build --release
 .\target\release\taskbar-cat.exe
 ```
 
-Ứng dụng không thay đổi cấu hình Windows, không đăng ký tự chạy và không cần mạng sau khi build. Hãy thoát bản đang chạy trước khi build lại trên Windows.
+Ứng dụng không cần mạng sau khi build. Chạy từ source không tự bật startup; chỉ đăng ký tự chạy khi bạn bật **Khởi động cùng Windows** trong menu. Tắt lại trước khi xóa hoặc đổi đường dẫn `.exe`. Hãy thoát bản đang chạy trước khi build lại trên Windows.
 
 ## Kiểm thử
 

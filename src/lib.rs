@@ -3,6 +3,9 @@
 mod sprite;
 
 #[cfg(windows)]
+mod startup;
+
+#[cfg(windows)]
 pub mod windows;
 
 #[derive(Clone, Copy)]

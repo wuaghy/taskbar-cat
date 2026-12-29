@@ -411,7 +411,7 @@ fn desktop_session_is_transparent_does_not_activate_and_obeys_tray_commands() {
         });
         assert_ne!(GetForegroundWindow(), hwnd, "show activated the cat");
         click_background(POINT { x, y }, underneath.0);
-        choose_tray_menu_item(hwnd, 2);
+        choose_tray_menu_item(hwnd, 3);
         wait_for("Quit did not stop the UI thread", || {
             cat.thread.as_ref().unwrap().is_finished()
         });
