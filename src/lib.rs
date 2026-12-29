@@ -33,6 +33,12 @@ pub struct Session {
     falling: bool,
     velocity: f64,
     landing: f64,
+    activity: Activity,
+    activity_left: f64,
+    direction: f64,
+    animation_time: f64,
+    random: u64,
+    autonomous: bool,
     sprite: sprite::Sprite,
     visible: bool,
     running: bool,
@@ -45,9 +51,25 @@ pub enum Command {
     Quit,
 }
 
+/// An activity choice; time and choices can be controlled independently in tests.
+#[derive(Clone, Copy)]
+pub enum Activity {
+    Rest,
+    Walk,
+    Run,
+    Jump,
+}
+
 impl Session {
     pub fn new(taskbar: Taskbar) -> Result<Self, &'static str> {
-        let sprite = sprite::cat();
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |time| time.as_nanos() as u64);
+        Self::with_seed(taskbar, seed)
+    }
+
+    pub fn with_seed(taskbar: Taskbar, seed: u64) -> Result<Self, &'static str> {
+        let sprite = sprite::pose(Activity::Rest, 0, false);
         let available = i64::from(taskbar.right) - i64::from(taskbar.left);
         if available < i64::from(sprite.width) {
             return Err("The taskbar is too narrow to place the cat.");
@@ -71,6 +93,12 @@ impl Session {
             falling: false,
             velocity: 0.0,
             landing: 0.0,
+            activity: Activity::Rest,
+            activity_left: 3.0,
+            direction: 1.0,
+            animation_time: 0.0,
+            random: seed.max(1),
+            autonomous: true,
             sprite,
             visible: true,
             running: true,
@@ -87,6 +115,13 @@ impl Session {
         })
     }
 
+    /// Use only explicitly supplied activity choices, independent of desktop scheduling delays.
+    pub fn controlled(taskbar: Taskbar) -> Result<Self, &'static str> {
+        let mut session = Self::with_seed(taskbar, 1)?;
+        session.autonomous = false;
+        Ok(session)
+    }
+
     pub fn apply(&mut self, command: Command) {
         match command {
             Command::Hide => {
@@ -98,7 +133,7 @@ impl Session {
                 self.grip = None;
                 self.falling = false;
                 self.y = f64::from(self.taskbar.top - self.feet);
-                self.set_landing(false);
+                self.begin_rest();
             }
             Command::Quit => self.running = false,
         }
@@ -148,7 +183,8 @@ impl Session {
 
     pub fn release(&mut self) {
         if self.grip.take().is_some() {
-            self.set_landing(false);
+            self.begin_rest();
+            self.sprite = sprite::pose(Activity::Jump, 0, self.direction < 0.0);
             self.falling = true;
             self.velocity = 0.0;
             self.tick(0.0);
@@ -169,30 +205,100 @@ impl Session {
             const GRAVITY: f64 = 1800.0;
             self.y += self.velocity * seconds + 0.5 * GRAVITY * seconds * seconds;
             self.velocity += GRAVITY * seconds;
-            if self.y >= f64::from(self.taskbar.top - self.feet) {
+            if self.y >= f64::from(self.taskbar.top - self.feet) && self.velocity >= 0.0 {
                 self.y = f64::from(self.taskbar.top - self.feet);
                 self.falling = false;
                 self.velocity = 0.0;
-                self.set_landing(true);
+                self.sprite = sprite::landing(self.direction < 0.0);
+                self.landing = 0.18;
             }
         } else if self.landing > 0.0 {
             self.landing -= seconds;
             if self.landing <= 0.0 {
-                self.set_landing(false);
+                self.begin_rest();
+            }
+        } else {
+            self.activity_left -= seconds;
+            if self.activity_left <= 0.0 && self.autonomous {
+                self.random ^= self.random << 13;
+                self.random ^= self.random >> 7;
+                self.random ^= self.random << 17;
+                self.choose_activity(if matches!(self.activity, Activity::Rest) {
+                    match self.random % 4 {
+                        0 => Activity::Rest,
+                        1 => Activity::Walk,
+                        2 => Activity::Run,
+                        _ => Activity::Jump,
+                    }
+                } else {
+                    Activity::Rest
+                });
+            } else {
+                let speed = match self.activity {
+                    Activity::Walk => 45.0,
+                    Activity::Run => 150.0,
+                    _ => 0.0,
+                };
+                let span = f64::from(self.taskbar.right)
+                    - f64::from(self.taskbar.left)
+                    - f64::from(self.sprite.width);
+                if speed > 0.0 && span > 0.0 {
+                    let offset = self.x - f64::from(self.taskbar.left);
+                    let unfolded = if self.direction > 0.0 {
+                        offset
+                    } else {
+                        2.0 * span - offset
+                    };
+                    let position = (unfolded + speed * seconds).rem_euclid(2.0 * span);
+                    self.x = f64::from(self.taskbar.left)
+                        + if position <= span {
+                            position
+                        } else {
+                            2.0 * span - position
+                        };
+                    self.direction = if position < span { 1.0 } else { -1.0 };
+                }
+                self.animation_time += seconds;
+                self.sprite = sprite::pose(
+                    self.activity,
+                    (self.animation_time * 8.0) as u64,
+                    self.direction < 0.0,
+                );
             }
         }
     }
 
     pub fn is_animating(&self) -> bool {
-        self.visible && self.running && (self.falling || self.landing > 0.0)
+        self.visible && self.running
     }
 
-    fn set_landing(&mut self, landing: bool) {
-        self.sprite = if landing {
-            sprite::landing()
-        } else {
-            sprite::cat()
+    fn begin_rest(&mut self) {
+        self.sprite = sprite::pose(Activity::Rest, 0, self.direction < 0.0);
+        self.landing = 0.0;
+        self.activity = Activity::Rest;
+        self.activity_left = 3.0;
+        self.animation_time = 0.0;
+    }
+
+    pub fn choose_activity(&mut self, activity: Activity) {
+        if self.grip.is_some()
+            || self.falling
+            || self.landing > 0.0
+            || !self.visible
+            || !self.running
+        {
+            return;
+        }
+        self.activity = activity;
+        self.activity_left = match activity {
+            Activity::Run => 2.0,
+            _ => 3.0,
         };
-        self.landing = if landing { 0.18 } else { 0.0 };
+        self.animation_time = 0.0;
+        self.sprite = sprite::pose(activity, 0, self.direction < 0.0);
+        if matches!(activity, Activity::Jump) {
+            self.falling = true;
+            self.velocity = -600.0;
+        }
     }
 }

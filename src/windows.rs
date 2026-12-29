@@ -274,6 +274,7 @@ fn taskbar() -> io::Result<Taskbar> {
 
 fn show_menu(hwnd: HWND) -> io::Result<()> {
     unsafe {
+        let production = GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0;
         let mut cursor = POINT::default();
         if GetCursorPos(&mut cursor) == 0 {
             return Err(api_error("GetCursorPos"));
@@ -282,7 +283,11 @@ fn show_menu(hwnd: HWND) -> io::Result<()> {
         if menu.0.is_null() {
             return Err(api_error("CreatePopupMenu"));
         }
-        let startup = Startup::current().and_then(|startup| startup.enabled());
+        let startup = if production {
+            Startup::current().and_then(|startup| startup.enabled())
+        } else {
+            Ok(false)
+        };
         if let Err(error) = &startup {
             show_error(error);
         }
@@ -292,6 +297,9 @@ fn show_menu(hwnd: HWND) -> io::Result<()> {
             (STARTUP, w!("Khởi động cùng Windows")),
             (QUIT, w!("Thoát")),
         ] {
+            if id == STARTUP && !production {
+                continue;
+            }
             let checked = if id == STARTUP {
                 match startup {
                     Ok(true) => MF_CHECKED,
@@ -393,12 +401,16 @@ pub fn run() -> io::Result<()> {
             return Err(api_error("SetProcessDpiAwarenessContext"));
         }
         let session = Session::new(taskbar()?).map_err(io::Error::other)?;
-        run_session(session)
+        run_host(session, true)
     }
 }
 
-/// Host a session on the calling Windows UI thread; returns after Quit or an OS error.
-pub fn run_session(mut session: Session) -> io::Result<()> {
+/// Host a desktop fixture without startup controls or the production singleton.
+pub fn run_session(session: Session) -> io::Result<()> {
+    run_host(session, false)
+}
+
+fn run_host(mut session: Session, production: bool) -> io::Result<()> {
     unsafe {
         let view = session.view().ok_or_else(|| {
             io::Error::new(
@@ -441,12 +453,16 @@ pub fn run_session(mut session: Session) -> io::Result<()> {
         if window.0.is_null() {
             return Err(api_error("CreateWindowExW"));
         }
+        SetWindowLongPtrW(window.0, GWLP_USERDATA, production as isize);
         let _tray = Tray::new(window.0, icon.0)?;
         surface.paint(window.0, &view)?;
         ShowWindow(window.0, SW_SHOWNOACTIVATE);
 
         let mut message = MSG::default();
         let mut last_tick = Instant::now();
+        if SetTimer(window.0, 1, 16, None) == 0 {
+            return Err(api_error("SetTimer"));
+        }
         while session.is_running() {
             match GetMessageW(&mut message, null_mut(), 0, 0) {
                 -1 => return Err(api_error("GetMessageW")),
@@ -512,9 +528,13 @@ pub fn run_session(mut session: Session) -> io::Result<()> {
                             surface.paint(window.0, &view)?;
                         }
                         ShowWindow(window.0, SW_SHOWNOACTIVATE);
+                        last_tick = Instant::now();
+                        if SetTimer(window.0, 1, 16, None) == 0 {
+                            return Err(api_error("SetTimer"));
+                        }
                     }
                     QUIT => session.apply(Command::Quit),
-                    STARTUP => {
+                    STARTUP if production => {
                         let result = (|| {
                             let startup = Startup::current()?;
                             startup.set_enabled(!startup.enabled()?)

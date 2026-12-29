@@ -63,11 +63,10 @@ fn grip_tracks_cursor_then_falls_faster_without_horizontal_throw() {
     assert_eq!(feet(&cat), 1040);
     assert_ne!(cat.view().unwrap().pixels, landing);
     let resting = cat.view().unwrap().pixels.to_vec();
-    cat.tick(20.0);
-    assert_eq!(
-        cat.view().unwrap().pixels,
-        resting,
-        "landing does not repeat"
+    cat.tick(0.5);
+    assert!(
+        cat.view().unwrap().pixels == resting,
+        "landing does not repeat during the pause"
     );
 }
 

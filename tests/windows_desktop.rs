@@ -157,6 +157,11 @@ fn choose_tray_menu_item(hwnd: HWND, item: usize) {
         let popup = FindWindowW(windows_sys::w!("#32768"), std::ptr::null());
         assert!(!popup.is_null());
         let menu = SendMessageW(popup, MN_GETHMENU, 0, 0) as HMENU;
+        assert_eq!(
+            GetMenuItemCount(menu),
+            3,
+            "fixture must not expose real startup registration"
+        );
         let mut rect = RECT::default();
         assert_ne!(
             GetMenuItemRect(std::ptr::null_mut(), menu, item as u32, &mut rect),
@@ -219,7 +224,7 @@ fn desktop_session_is_transparent_does_not_activate_and_obeys_tray_commands() {
         assert_ne!(GetMonitorInfoW(monitor, &mut info), 0);
         // Fixture geometry exercises the real host without changing the user's taskbar layout.
         let edge = info.rcMonitor.bottom - 120;
-        let session = Session::new(Taskbar {
+        let session = Session::controlled(Taskbar {
             left: info.rcMonitor.left,
             top: edge,
             right: info.rcMonitor.right,
@@ -411,7 +416,7 @@ fn desktop_session_is_transparent_does_not_activate_and_obeys_tray_commands() {
         });
         assert_ne!(GetForegroundWindow(), hwnd, "show activated the cat");
         click_background(POINT { x, y }, underneath.0);
-        choose_tray_menu_item(hwnd, 3);
+        choose_tray_menu_item(hwnd, 2);
         wait_for("Quit did not stop the UI thread", || {
             cat.thread.as_ref().unwrap().is_finished()
         });
